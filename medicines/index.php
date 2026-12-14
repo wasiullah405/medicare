@@ -10,6 +10,7 @@ $generateMedicineCode=static function(PDO $pdo): string {
  }while($check->fetchColumn());
  return $code;
 };
+if(isset($_GET['medicine_suggestions'])){header('Content-Type: application/json; charset=utf-8');$query=trim((string)($_GET['q']??''));$suggestions=[];if($query!==''){$prefix=strtr($query,['\\'=>'\\\\','%'=>'\\%','_'=>'\\_']).'%';$suggestionQuery=$pdo->prepare('SELECT id,medicine_code,brand_name,generic_name,strength FROM medicines WHERE brand_name LIKE ? OR generic_name LIKE ? OR medicine_code LIKE ? ORDER BY brand_name LIMIT 8');$suggestionQuery->execute([$prefix,$prefix,$prefix]);$suggestions=$suggestionQuery->fetchAll();}echo json_encode($suggestions,JSON_UNESCAPED_UNICODE);exit;}
 if($_SERVER['REQUEST_METHOD']==='POST'){
  if(!verify_csrf()){http_response_code(403);exit('Invalid CSRF token');}
  $action=$_POST['action']??'';
@@ -95,6 +96,7 @@ require_once __DIR__.'/../includes/layout.php';render_header('Medicines');
 <div class="panel"><form class="toolbar" method="get"><div class="search-wrap flex-grow-1"><i class="fa-solid fa-magnifying-glass"></i><input class="form-control" name="q" value="<?=e($q)?>" placeholder="Search brand, generic or code"></div><button class="btn btn-outline-primary">Search</button></form>
 <div class="table-responsive"><table class="table"><thead><tr><th>Code</th><th>Medicine</th><th>Category</th><th>Manufacturer</th><th>Stock</th><th>Status</th><th></th></tr></thead><tbody>
 <?php foreach($medicines as $m):?><tr id="medicine-row-<?=$m['id']?>"><td><?=e($m['medicine_code'])?></td><td><strong><?=e($m['brand_name'])?></strong><br><small class="text-muted"><?=e($m['generic_name'])?> <?=e($m['strength'])?></small></td><td><?=e($m['category_name'])?></td><td><?=e($m['manufacturer_name'])?></td><td><strong><?=number_format((int)$m['stock'])?></strong> <?=e($m['unit'])?></td><td><span class="status <?=$m['is_active']?'completed':'cancelled'?>"><?=$m['is_active']?'Active':'Inactive'?></span></td><td><button class="btn btn-sm btn-outline-primary edit-medicine" data-json='<?=e(json_encode($m))?>'><i class="fa-solid fa-pen"></i></button> <?php if($m['is_active']):?><button type="button" class="btn btn-sm btn-outline-success replace-stock-medicine" data-bs-toggle="modal" data-bs-target="#replaceStockMedicineModal" data-medicine-id="<?=$m['id']?>" data-medicine-name="<?=e($m['brand_name'].' - '.$m['generic_name'])?>"><i class="fa-solid fa-boxes-stacked me-1"></i>Replace Stock</button><?php else:?><button type="button" class="btn btn-sm btn-outline-secondary" disabled title="Activate this medicine before ordering stock"><i class="fa-solid fa-boxes-stacked me-1"></i>Replace Stock</button><?php endif?><form method="post" class="d-inline"><?=csrf_field()?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?=$m['id']?>"><button class="btn btn-sm btn-outline-secondary" data-confirm="Change this medicine status?"><i class="fa-solid fa-power-off"></i></button></form></td></tr><?php endforeach;?></tbody></table></div></div>
+<?php if($q!==''&&!$medicines):?><div class="modal fade" id="medicineNotFoundModal" tabindex="-1" aria-labelledby="medicineNotFoundTitle" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h5 class="modal-title" id="medicineNotFoundTitle">Medicine not found</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body">No medicine found matching "<?=e($q)?>". Please check the name and try again.</div><div class="modal-footer"><button type="button" class="btn btn-primary" data-bs-dismiss="modal">OK</button></div></div></div></div><?php endif?>
 <div class="modal fade" id="medicineModal">
  <div class="modal-dialog modal-lg">
   <form class="modal-content" method="post">
@@ -151,6 +153,22 @@ require_once __DIR__.'/../includes/layout.php';render_header('Medicines');
  </div>
 </div>
 <script>
+const medicineSearchForm=document.querySelector('.panel form.toolbar');
+const medicineSearch=medicineSearchForm.querySelector('input[name="q"]');
+const medicineSearchWrap=medicineSearch.closest('.search-wrap');
+const medicineSuggestions=document.createElement('div');
+medicineSuggestions.className='list-group position-absolute top-100 start-0 w-100 shadow';
+medicineSuggestions.setAttribute('role','listbox');
+medicineSuggestions.style.zIndex='1050';
+medicineSuggestions.hidden=true;
+medicineSearchWrap.appendChild(medicineSuggestions);
+let medicineSuggestionTimer;let medicineSuggestionRequest;
+function hideMedicineSuggestions(){medicineSuggestions.hidden=true;medicineSuggestions.replaceChildren();}
+function showMedicineSuggestionMessage(message){const item=document.createElement('div');item.className='list-group-item text-muted';item.textContent=message;medicineSuggestions.appendChild(item);medicineSuggestions.hidden=false;}
+medicineSearch.addEventListener('input',()=>{clearTimeout(medicineSuggestionTimer);if(medicineSuggestionRequest)medicineSuggestionRequest.abort();const query=medicineSearch.value.trim();hideMedicineSuggestions();if(!query)return;medicineSuggestionTimer=setTimeout(async()=>{medicineSuggestionRequest=new AbortController();try{const response=await fetch('?medicine_suggestions=1&q='+encodeURIComponent(query),{headers:{Accept:'application/json'},signal:medicineSuggestionRequest.signal});if(!response.ok)throw new Error('Unable to load medicine suggestions.');const matches=await response.json();if(medicineSearch.value.trim()!==query)return;if(!matches.length){showMedicineSuggestionMessage('No matching medicines found.');return;}matches.forEach(medicine=>{const option=document.createElement('button');option.type='button';option.className='list-group-item list-group-item-action';option.setAttribute('role','option');option.textContent=medicine.brand_name+' - '+medicine.generic_name+' ('+medicine.medicine_code+')';option.addEventListener('click',()=>{medicineSearch.value=medicine.brand_name;hideMedicineSuggestions();medicineSearchForm.requestSubmit();});medicineSuggestions.appendChild(option);});medicineSuggestions.hidden=false;}catch(error){if(error.name!=='AbortError')console.error(error);}},250);});
+document.addEventListener('click',event=>{if(!medicineSearchWrap.contains(event.target))hideMedicineSuggestions();});
+const medicineNotFoundModal=document.getElementById('medicineNotFoundModal');
+if(medicineNotFoundModal){const showMedicineNotFound=()=>new bootstrap.Modal(medicineNotFoundModal).show();if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',showMedicineNotFound,{once:true});else showMedicineNotFound();}
 const medicineForm=document.querySelector('#medicineModal form');
 const medicineStockField=document.getElementById('medicineStockField');
 const medicineStockQuantity=document.getElementById('medicineStockQuantity');
